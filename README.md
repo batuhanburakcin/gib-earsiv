@@ -45,7 +45,7 @@ Claude, Odoo'daki onaylı müşteri faturasını okur ve bu bağlayıcıyla GİB
 
    (Terminalden: `npx wrangler secret put GIB_USERID` vb.) Bu değerler depoya hiç yazılmaz.
 
-3. **Önce test portalı.** `wrangler.jsonc` içindeki `GIB_BASE_URL` test portalını gösteriyor; o sırada `GIB_USERID`/`GIB_PASSWORD` olarak test portalı kullanıcısını girin. Denemeler bitince bu satırı silip gerçek kullanıcı bilgilerini girin.
+3. **Portal.** `wrangler.jsonc` içindeki `GIB_BASE_URL` canlı e-Arşiv portalını gösterir. Denemek için `https://earsivportaltest.efatura.gov.tr` yapıp test kullanıcısını girebilirsiniz.
 
 4. **Claude'a ekleyin.** Claude > Ayarlar > Bağlayıcılar > Özel bağlayıcı ekle, adres `https://fatura.fermionenerji.com/mcp`. Açılan sayfada `OWNER_PASSPHRASE` parolasını girip izin verin.
 

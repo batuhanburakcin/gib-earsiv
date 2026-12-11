@@ -64,7 +64,7 @@ export function buildServer(cfg: ToolConfig): McpServer {
   }, async (args) => run(() => createDraft(deps, args as InvoiceRequest)));
 
   server.registerTool('gib_list_invoices', {
-    description: "Portalda düzenlenen faturaları ve taslakları listeler (ETTN, belge no, alıcı, onay durumu). En fazla 7 günlük aralık.",
+    description: "Portalda düzenlenen faturaları ve taslakları listeler (ETTN, belge no, alıcı, onay durumu). En fazla 100 günlük aralık; portal 7'şer günlük parçalarla okunur.",
     inputSchema: z.object({ from: day, to: day }),
     annotations: { readOnlyHint: true, openWorldHint: true },
   }, async ({ from, to }) => run(() => listInvoices(deps, from, to)));
