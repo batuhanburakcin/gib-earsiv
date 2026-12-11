@@ -16,6 +16,23 @@ export function sameString(a: string, b: string): boolean {
   return diff === 0;
 }
 
+export const MIN_PASSPHRASE = 8;
+
+/** Same text however it was typed: Unicode NFC (macOS can send decomposed ş, ı, ğ) and no outer spaces. */
+function normalizePassphrase(s: string): string {
+  return s.normalize('NFC').trim();
+}
+
+export type PassphraseCheck = 'ok' | 'not_set' | 'too_short' | 'wrong';
+
+/** Compares what the owner typed with the configured OWNER_PASSPHRASE. A missing or short setting fails closed. */
+export function checkPassphrase(typed: string, configured: string | undefined): PassphraseCheck {
+  const want = normalizePassphrase(configured ?? '');
+  if (!want) return 'not_set';
+  if ([...want].length < MIN_PASSPHRASE) return 'too_short';
+  return sameString(normalizePassphrase(typed), want) ? 'ok' : 'wrong';
+}
+
 export async function signPdfLink(base: string, secret: string, ettn: string, date: string, expires: number): Promise<string> {
   const sig = await hmac(secret, `${ettn}|${date}|${expires}`);
   const u = new URL(`/pdf/${encodeURIComponent(ettn)}`, base);

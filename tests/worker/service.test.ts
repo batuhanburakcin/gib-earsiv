@@ -5,7 +5,7 @@ import { GibClient, GibListRow } from '../../src/gib/client';
 import {
   createDraft, deleteDraft, Deps, InvoiceRequest, istanbulNow, previewInvoice, signedInvoice,
 } from '../../src/worker/service';
-import { signPdfLink, verifyPdfLink } from '../../src/worker/link';
+import { checkPassphrase, signPdfLink, verifyPdfLink } from '../../src/worker/link';
 import { Call, fakeFetch, json } from '../helpers/fetch';
 
 /** A tiny GİB portal: login, recipient lookup, a list of rows, create, delete, download, logout. */
@@ -100,4 +100,15 @@ test('PDF bağlantısı imzalı ve süreli', async () => {
   assert.equal(await verifyPdfLink(link, 'baska-anahtar', 1000), null);
   link.searchParams.set('d', '2026-12-12');
   assert.equal(await verifyPdfLink(link, 'gizli-anahtar', 1000), null, 'tarih değiştirilemez');
+});
+
+test('owner passphrase: setup problems are reported, spaces and Unicode forms are ignored', () => {
+  assert.equal(checkPassphrase('anything', undefined), 'not_set');
+  assert.equal(checkPassphrase('anything', '   '), 'not_set');
+  assert.equal(checkPassphrase('abc1234', 'abc1234'), 'too_short');
+  assert.equal(checkPassphrase('abcd1234', 'abcd1234'), 'ok');
+  assert.equal(checkPassphrase(' abcd1234 ', 'abcd1234\n'), 'ok');
+  assert.equal(checkPassphrase('şifre1234'.normalize('NFD'), 'şifre1234'), 'ok');
+  assert.equal(checkPassphrase('abcd1235', 'abcd1234'), 'wrong');
+  assert.equal(checkPassphrase('', 'abcd1234'), 'wrong');
 });
