@@ -1,0 +1,9 @@
+{
+  "name": "gib-earsiv",
+  "private": true,
+  "version": "0.1.0",
+  "description": "GİB e-Arşiv Portal istemcisi: giriş, fatura taslağı, SMS onayı, UBL okuma",
+  "scripts": { "typecheck": "tsc -p ." },
+  "dependencies": { "adm-zip": "0.5.16", "fast-xml-parser": "4.5.0" },
+  "devDependencies": { "@types/adm-zip": "^0.5.5", "@types/node": "^20.11.0", "typescript": "^5.4.0" }
+}
