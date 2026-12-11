@@ -13,5 +13,11 @@
   "include": [
     "src/**/*.ts",
     "tests/**/*.ts"
+  ],
+  "exclude": [
+    "src/worker/index.ts",
+    "src/worker/env.ts",
+    "src/worker/deps.ts",
+    "src/worker/tools.ts"
   ]
 }

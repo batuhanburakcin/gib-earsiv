@@ -1,4 +1,4 @@
-import AdmZip from 'adm-zip';
+import { unzipSync } from 'fflate';
 import { GIB_BASE_URL, GIB_REQUEST_DELAY_MS } from '../config';
 import { gibDate } from './dates';
 
@@ -44,7 +44,8 @@ export class GibClient {
 
   constructor(o: GibClientOptions = {}) {
     this.baseUrl = o.baseUrl ?? GIB_BASE_URL;
-    this.fetchImpl = o.fetchImpl ?? fetch;
+    // wrapped: Workers throw "Illegal invocation" when the global fetch is called as a method of another object
+    this.fetchImpl = o.fetchImpl ?? ((input, init) => fetch(input, init));
     this.delayMs = o.delayMs ?? GIB_REQUEST_DELAY_MS;
     this.retries = o.retries ?? 2;
   }
@@ -91,19 +92,24 @@ export class GibClient {
       onayDurumu: row.onayDurumu, cmd: 'EARSIV_PORTAL_BELGE_INDIR',
     });
     const res = await this.request(`/earsiv-services/download?${q}`, { method: 'GET' });
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.subarray(0, 2).toString('latin1') !== 'PK') {
+    const buf = new Uint8Array(await res.arrayBuffer());
+    const text = (b: Uint8Array) => new TextDecoder('utf-8').decode(b);
+    if (buf[0] !== 0x50 || buf[1] !== 0x4b) {
       let body: unknown;
       try {
-        body = JSON.parse(buf.toString('utf8'));
+        body = JSON.parse(text(buf));
       } catch {
         // not JSON: fall through to the generic error
       }
       if (isSessionError(body)) throw new GibSessionError(`GİB oturumu düştü: ${messagesOf(body)}`);
-      throw new GibError(`${row.belgeNumarasi} indirilemedi: ${buf.subarray(0, 200).toString('utf8') || 'boş cevap'}`);
+      throw new GibError(`${row.belgeNumarasi} indirilemedi: ${text(buf.subarray(0, 200)) || 'boş cevap'}`);
     }
-    const entries = new AdmZip(buf).getEntries();
-    const pick = (ext: string) => entries.find((e) => e.entryName.toLowerCase().endsWith(ext))?.getData().toString('utf8');
+    const files = unzipSync(buf);
+    const names = Object.keys(files);
+    const pick = (ext: string) => {
+      const name = names.find((n) => n.toLowerCase().endsWith(ext));
+      return name === undefined ? undefined : text(files[name]);
+    };
     const xml = pick('.xml');
     if (!xml) throw new GibError(`${row.belgeNumarasi}: ZIP içinde XML yok`);
     return { xml, html: pick('.html') ?? '' };

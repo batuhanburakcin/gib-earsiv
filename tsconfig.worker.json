@@ -1,0 +1,27 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ES2022",
+    "moduleResolution": "bundler",
+    "lib": [
+      "ES2022"
+    ],
+    "types": [
+      "@cloudflare/workers-types"
+    ],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "isolatedModules": true
+  },
+  "include": [
+    "src/worker",
+    "src/gib/client.ts",
+    "src/gib/issue.ts",
+    "src/gib/withholding.ts",
+    "src/gib/dates.ts",
+    "src/config.ts",
+    "types"
+  ]
+}

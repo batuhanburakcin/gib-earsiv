@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
-import AdmZip from 'adm-zip';
+import { strToU8, zipSync } from 'fflate';
 import { GibClient, GibError, GibSessionError } from '../../src/gib/client';
 import { fakeFetch, json } from '../helpers/fetch';
 
@@ -55,9 +55,7 @@ test('başarısız giriş şifreyi mesajda göstermez', async () => {
 });
 
 test('download ZIP içinden XML ve HTML döndürür', async () => {
-  const zip = new AdmZip();
-  zip.addFile('e-1_f.xml', Buffer.from('<Invoice/>'));
-  zip.addFile('e-1_f.html', Buffer.from('<html>GİB</html>'));
+  const zip = { toBuffer: () => zipSync({ 'e-1_f.xml': strToU8('<Invoice/>'), 'e-1_f.html': strToU8('<html>GİB</html>') }) };
   const { fetch, calls } = fakeFetch((c, n) => (n === 0 ? login() : new Response(zip.toBuffer(), { headers: { 'Content-Type': 'application/json' } })));
   const gib = new GibClient({ fetchImpl: fetch, delayMs: 0 });
   await gib.login('u', 'p');

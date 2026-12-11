@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "fermion-gib-earsiv",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  // nodejs_compat: node:crypto in issue.ts; global_fetch_strictly_public: needed for CIMD client lookups
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "routes": [{ "pattern": "fatura.fermionenerji.com", "custom_domain": true }],
+  "workers_dev": false,
+  "vars": {
+    "PUBLIC_URL": "https://fatura.fermionenerji.com",
+    // test portal first; delete this line (or set it to "") to issue real invoices
+    "GIB_BASE_URL": "https://earsivportaltest.efatura.gov.tr"
+  },
+  // Wrangler creates the namespace on first deploy and keeps its id
+  "kv_namespaces": [{ "binding": "OAUTH_KV" }],
+  "browser": { "binding": "BROWSER" },
+  "observability": { "enabled": true }
+}

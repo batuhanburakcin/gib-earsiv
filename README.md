@@ -1,17 +1,61 @@
 # gib-earsiv
 
-GİB e-Arşiv Portal istemcisi (TypeScript, Node 20).
+GİB e-Arşiv Portal istemcisi (TypeScript) ve onu Claude'a bağlayan Cloudflare Worker.
 
 - `src/gib/client.ts` — portala giriş/çıkış, fatura listeleme ve indirme, taslak oluşturma, SMS ile imzalama
-- `src/gib/issue.ts` — kesilecek faturanın portal verisine dönüştürülmesi
+- `src/gib/issue.ts` — kesilecek faturanın portal verisine dönüştürülmesi (satır iskontosu, KDV tevkifatı)
+- `src/gib/withholding.ts` — KDV tevkifat kodları (601–627 kısmi, 801–825 tam) ve oranları
 - `src/gib/ubl.ts` — GİB'den inen UBL XML'inin okunması
 - `src/gib/dates.ts` — GİB tarih biçimi
-- `src/gib/credentials.ts` — kullanıcı kodu ve şifre macOS Anahtar Zinciri'nde (`earsiv-gib`) tutulur; kodda şifre yoktur
-
-`accounting` projesinden (Frappe Books entegrasyonu) ayrıldı.
+- `src/gib/credentials.ts` — Mac'te kullanıcı kodu ve şifre Anahtar Zinciri'nde (`earsiv-gib`) tutulur; kodda şifre yoktur
+- `src/worker/` — Cloudflare Worker: `https://fatura.fermionenerji.com/mcp` adresinde Claude bağlayıcısı (MCP, OAuth)
 
 ```sh
 npm install
 npm run typecheck
 npm test
 ```
+
+## Claude bağlayıcısı (fatura.fermionenerji.com)
+
+Claude, Odoo'daki onaylı müşteri faturasını okur ve bu bağlayıcıyla GİB'de **imzasız taslak** oluşturur. İmza (SMS) her zaman sizde kalır: taslağı portalda imzalarsınız. İmzalı faturanın PDF'ini de bağlayıcı hazırlar.
+
+| Araç | Ne yapar |
+| --- | --- |
+| `gib_preview_invoice` | Tutarları hesaplar (iskonto, KDV, tevkifat, ödenecek). GİB'e bağlanmaz. |
+| `gib_create_draft` | Portalda imzasız taslak oluşturur, ETTN ve belge numarasını döner. Aynı fatura için tekrar denemez. |
+| `gib_list_invoices` | Tarih aralığındaki faturaları ve taslakları listeler (en fazla 7 gün). |
+| `gib_invoice_pdf` | İmzalı faturanın PDF'ine 3 gün geçerli, imzalı bir bağlantı verir (WhatsApp'tan paylaşmak için). |
+| `gib_delete_draft` | İmzasız taslağı siler. İmzalı fatura silinmez. |
+
+İskonto: Odoo satırındaki "İndirim %" `discountPercent` olarak gelir; tutar olarak iskonto için `discountAmount`. Tevkifat: Odoo vergisindeki oran (ör. `WH 20% (9/10)` → `9/10`) ve GİB kodu (ör. `613`) birlikte verilir; kod oranla uyuşmazsa fatura reddedilir.
+
+### Kurulum (bir kez)
+
+1. **Kodu bağlayın.** İki yoldan biri:
+   - Cloudflare panelinde Workers & Pages > Create > Import a repository > `gib-earsiv`. Build komutu boş, deploy komutu `npx wrangler deploy`. Her `main` güncellemesinde kendisi yükler.
+   - Ya da GitHub Actions: depoda Settings > Secrets and variables > Actions altına `CLOUDFLARE_API_TOKEN` (Cloudflare'de "Edit Cloudflare Workers" şablonuyla oluşturulan token) ve `CLOUDFLARE_ACCOUNT_ID` ekleyin. `.github/workflows/deploy.yml` her `main` güncellemesinde test edip yükler.
+
+   İlk yüklemede `OAUTH_KV` deposu kendiliğinden oluşur ve `fatura.fermionenerji.com` alan adı Worker'a bağlanır.
+
+2. **Gizli değerleri girin.** Cloudflare panelinde Worker > Settings > Variables and Secrets > Add, tür "Secret":
+   - `GIB_USERID`, `GIB_PASSWORD` — e-Arşiv portal kullanıcı kodu ve şifresi
+   - `OWNER_PASSPHRASE` — Claude'u bağlarken gireceğiniz parola (en az 20 karakter)
+   - `LINK_SECRET` — PDF bağlantılarını imzalamak için rastgele en az 32 karakter
+
+   (Terminalden: `npx wrangler secret put GIB_USERID` vb.) Bu değerler depoya hiç yazılmaz.
+
+3. **Önce test portalı.** `wrangler.jsonc` içindeki `GIB_BASE_URL` test portalını gösteriyor; o sırada `GIB_USERID`/`GIB_PASSWORD` olarak test portalı kullanıcısını girin. Denemeler bitince bu satırı silip gerçek kullanıcı bilgilerini girin.
+
+4. **Claude'a ekleyin.** Claude > Ayarlar > Bağlayıcılar > Özel bağlayıcı ekle, adres `https://fatura.fermionenerji.com/mcp`. Açılan sayfada `OWNER_PASSPHRASE` parolasını girip izin verin.
+
+### PDF
+
+GİB faturanın HTML görünümünü verir; Worker bunu Cloudflare Browser Rendering ile A4 PDF'e çevirir. Ücretsiz planda günde 10 dakika tarayıcı süresi var; bir fatura birkaç saniye sürer.
+
+### Güvenlik
+
+- Bağlayıcıya yalnız `OWNER_PASSPHRASE` parolasını bilen bağlanabilir (OAuth, PKCE).
+- GİB şifresi yalnız Cloudflare'de gizli değer olarak durur; Claude görmez.
+- PDF bağlantısı 3 gün geçerli ve imzalıdır; bağlantıyı alan herkes o faturayı görebilir.
+- Taslak oluşturma çağrısı hiçbir zaman tekrar denenmez; yeni taslak listeden bulunur.
