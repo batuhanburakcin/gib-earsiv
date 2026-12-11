@@ -2,19 +2,26 @@
   "name": "gib-earsiv",
   "private": true,
   "version": "0.1.0",
-  "description": "GİB e-Arşiv Portal istemcisi: giriş, fatura taslağı, SMS onayı, UBL okuma",
+  "description": "GİB e-Arşiv Portal istemcisi ve Cloudflare Workers üzerinde Claude bağlayıcısı (MCP)",
   "scripts": {
-    "typecheck": "tsc -p .",
-    "test": "node --import tsx --test tests/gib/*.test.ts"
+    "typecheck": "tsc -p . && tsc -p tsconfig.worker.json",
+    "test": "node --import tsx --test tests/gib/*.test.ts tests/worker/*.test.ts",
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev"
   },
   "dependencies": {
-    "adm-zip": "0.5.16",
-    "fast-xml-parser": "4.5.0"
+    "@cloudflare/workers-oauth-provider": "^1.4.2",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "agents": "^0.36.0",
+    "fast-xml-parser": "4.5.0",
+    "fflate": "^0.8.4",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/adm-zip": "^0.5.5",
+    "@cloudflare/workers-types": "^5.20261209.1",
     "@types/node": "^20.11.0",
+    "tsx": "^4.7.0",
     "typescript": "^5.4.0",
-    "tsx": "^4.7.0"
+    "wrangler": "^4.173.1"
   }
 }

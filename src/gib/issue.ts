@@ -1,6 +1,7 @@
-import { createHash } from 'crypto';
+import { createHash } from 'node:crypto';
 import { gibDate } from './dates';
 import { Recipient } from './client';
+import { withholdingPercent } from './withholding';
 
 export class IssueError extends Error {}
 
@@ -8,9 +9,21 @@ export class IssueError extends Error {}
 export const CODE_BY_UNIT: Record<string, string> = {
   Adet: 'C62', Unit: 'C62', Birim: 'C62', Metre: 'MTR', Meter: 'MTR', Metrekare: 'MTK', Gün: 'DAY', Day: 'DAY',
   Saat: 'HUR', Hour: 'HUR', Ay: 'MON', Kg: 'KGM', Kiloluk: 'KGM', Gram: 'GRM', Gramlık: 'GRM',
+  // Odoo unit names (Fermion's Odoo, Turkish UI)
+  Units: 'C62', m: 'MTR', mm: 'MMT', 'm²': 'MTK', ml: 'MLT', L: 'LTR', g: 'GRM', kg: 'KGM', t: 'TNE',
+  Dakika: 'D61', KWH: 'KWH', kWh: 'KWH', "6'lı Paket": 'PA',
 };
 
-export interface IssueLine { name: string; quantity: number; unit: string; rate: number; taxPercent: number }
+export interface IssueLine {
+  name: string; quantity: number; unit: string; rate: number; taxPercent: number;
+  /** Line discount as a percent of qty × price (Odoo's "İndirim %"). Give this or discountAmount, not both. */
+  discountPercent?: number;
+  /** Line discount in TRY. */
+  discountAmount?: number;
+  discountReason?: string;
+  /** GİB KDV tevkifat code (601–627 partial, 801–825 full); makes the invoice a TEVKIFAT invoice. */
+  withholdingCode?: string;
+}
 export interface IssueAddress { street?: string; city?: string; district?: string; postalCode?: string }
 export interface IssueInput {
   date: Date;
@@ -21,9 +34,19 @@ export interface IssueInput {
   partyName: string;
   address: IssueAddress;
   lines: IssueLine[];
+  /** free text shown on the invoice (the portal's "Not" field) */
+  note?: string;
 }
-export interface IssueLineValues { lineExtension: number; taxAmount: number }
-export interface IssueForm { form: Record<string, unknown>; lines: IssueLineValues[]; taxExclusive: number; taxTotal: number; payable: number }
+export interface IssueLineValues { lineExtension: number; taxAmount: number; discount?: number; withholding?: number }
+export interface IssueForm {
+  form: Record<string, unknown>; lines: IssueLineValues[];
+  /** sum of qty × price before discounts */
+  gross: number; discountTotal: number;
+  /** matrah: sum of line amounts after discounts */
+  taxExclusive: number; taxTotal: number; withholdingTotal: number;
+  /** what the buyer pays: matrah + KDV − tevkifat */
+  payable: number;
+}
 
 /** Exact decimal arithmetic in integer units (floats round some half-kuruş values down). */
 const scaled = (n: number, decimals: number) => BigInt(Math.round(n * 10 ** decimals));
@@ -42,15 +65,17 @@ function recipientNames(input: IssueInput): { aliciUnvan: string; aliciAdi: stri
 }
 
 /**
- * The portal's "Fatura Oluştur" form for a plain TRY sale. Amounts follow GİB's own arithmetic:
- * line amount = round2(qty × price), line VAT = round2(amount × rate), totals are sums of those.
+ * The portal's "Fatura Oluştur" form for a TRY sale, with optional line discounts and KDV tevkifat.
+ * Amounts follow GİB's own arithmetic, per line in kuruş, half-up:
+ * gross = qty × price, discount = gross × % (or the amount given), amount = gross − discount,
+ * VAT = amount × rate, tevkifat = VAT × code's percent; totals are sums of those.
  */
 export function buildIssueForm(input: IssueInput): IssueForm {
   if (!/^\d{10,11}$/.test(input.taxId)) throw new IssueError(`Alıcının VKN/TCKN'si geçersiz: "${input.taxId}"`);
+  if (!input.lines.length) throw new IssueError('Faturada satır yok');
   const names = recipientNames(input);
   const values: IssueLineValues[] = [];
-  const lineCents: bigint[] = [];
-  const taxCents: bigint[] = [];
+  let grossSum = 0n, discSum = 0n, netSum = 0n, taxSum = 0n, whSum = 0n;
   const table = input.lines.map((l) => {
     const code = CODE_BY_UNIT[l.unit];
     if (!code) throw new IssueError(`"${l.unit}" biriminin GİB karşılığı tanımlı değil (${l.name})`);
@@ -58,43 +83,79 @@ export function buildIssueForm(input: IssueInput): IssueForm {
     if (!(l.rate >= 0)) throw new IssueError(`Birim fiyat negatif olamaz (${l.name})`);
     if (!(l.taxPercent > 0)) throw new IssueError(`KDV %0 satır desteklenmiyor (istisna sebebi gerekir): ${l.name}`);
     // quantity ≤ 3 decimals, price ≤ 6 decimals, rate ≤ 2 decimals: product in 1e-9 units → kuruş, half-up
-    const lineK = halfUpDiv(scaled(l.quantity, 3) * scaled(l.rate, 6), 10n ** 7n);
-    const taxK = halfUpDiv(lineK * scaled(l.taxPercent, 2), 10_000n);
-    lineCents.push(lineK);
-    taxCents.push(taxK);
-    values.push({ lineExtension: kurus(lineK), taxAmount: kurus(taxK) });
-    return {
-      malHizmet: l.name, miktar: plain(l.quantity), birim: code, birimFiyat: plain(l.rate), fiyat: money(lineK),
-      iskontoOrani: '0', iskontoTutari: '0', iskontoNedeni: '', malHizmetTutari: money(lineK),
+    const grossK = halfUpDiv(scaled(l.quantity, 3) * scaled(l.rate, 6), 10n ** 7n);
+    const hasPct = l.discountPercent !== undefined && l.discountPercent !== 0;
+    const hasAmt = l.discountAmount !== undefined && l.discountAmount !== 0;
+    if (hasPct && hasAmt) throw new IssueError(`İskonto için yüzde ya da tutar verin, ikisini birden değil (${l.name})`);
+    let discK = 0n;
+    let discPct = 0;
+    if (hasPct) {
+      if (!(l.discountPercent! > 0 && l.discountPercent! <= 100)) throw new IssueError(`İskonto yüzdesi 0 ile 100 arasında olmalı (${l.name})`);
+      discK = halfUpDiv(grossK * scaled(l.discountPercent!, 2), 10_000n);
+      discPct = l.discountPercent!;
+    } else if (hasAmt) {
+      if (!(l.discountAmount! > 0)) throw new IssueError(`İskonto tutarı negatif olamaz (${l.name})`);
+      discK = scaled(l.discountAmount!, 2);
+      if (discK > grossK) throw new IssueError(`İskonto satır tutarından büyük (${l.name})`);
+      discPct = grossK === 0n ? 0 : Number(((Number(discK) / Number(grossK)) * 100).toFixed(2));
+    }
+    const netK = grossK - discK;
+    const taxK = halfUpDiv(netK * scaled(l.taxPercent, 2), 10_000n);
+    let whK = 0n;
+    let whPct = 0;
+    if (l.withholdingCode) {
+      whPct = withholdingPercent(l.withholdingCode);
+      whK = halfUpDiv(taxK * BigInt(whPct), 100n);
+    }
+    grossSum += grossK; discSum += discK; netSum += netK; taxSum += taxK; whSum += whK;
+    const v: IssueLineValues = { lineExtension: kurus(netK), taxAmount: kurus(taxK) };
+    if (discK) v.discount = kurus(discK);
+    if (whK) v.withholding = kurus(whK);
+    values.push(v);
+    const row: Record<string, unknown> = {
+      malHizmet: l.name, miktar: plain(l.quantity), birim: code, birimFiyat: plain(l.rate), fiyat: money(grossK),
+      iskontoArttm: 'İskonto', iskontoOrani: discK ? plain(discPct) : '0', iskontoTutari: discK ? money(discK) : '0',
+      iskontoNedeni: discK ? (l.discountReason ?? '') : '', malHizmetTutari: money(netK),
       kdvOrani: plain(l.taxPercent), vergiOrani: '0', kdvTutari: money(taxK), vergininKdvTutari: '0',
       ozelMatrahTutari: '0', hesaplananotvtevkifatakatkisi: '0',
     };
+    if (l.withholdingCode) {
+      // 9015 is GİB's tax code for KDV tevkifat
+      Object.assign(row, { tevkifatKodu: String(l.withholdingCode).trim(), V9015Orani: String(whPct), V9015Tutari: money(whK) });
+    }
+    return row;
   });
-  const lineSum = lineCents.reduce((s, k) => s + k, 0n);
-  const taxSum = taxCents.reduce((s, k) => s + k, 0n);
-  const taxExclusive = kurus(lineSum);
-  const taxTotal = kurus(taxSum);
-  const payable = kurus(lineSum + taxSum);
   const a = input.address;
   const form: Record<string, unknown> = {
     // empty, as the portal's own form sends it: GİB generates the ETTN
     faturaUuid: '', belgeNumarasi: '', faturaTarihi: gibDate(input.date), saat: input.time,
-    paraBirimi: 'TRY', dovzTLkur: '0', faturaTipi: 'SATIS', hangiTip: '5000/30000',
+    paraBirimi: 'TRY', dovzTLkur: '0', faturaTipi: whSum > 0n ? 'TEVKIFAT' : 'SATIS', hangiTip: '5000/30000',
     vknTckn: input.taxId, ...names,
     binaAdi: '', binaNo: '', kapiNo: '', kasabaKoy: '', vergiDairesi: input.recipient.vergiDairesi,
     ulke: 'Türkiye', bulvarcaddesokak: a.street ?? '', irsaliyeNumarasi: '', irsaliyeTarihi: '',
     mahalleSemtIlce: a.district ?? '', sehir: a.city ?? '', postaKodu: a.postalCode ?? '',
     tel: '', fax: '', eposta: '', websitesi: '', iadeTable: [], vergiCesidi: ' ',
     malHizmetTable: table, tip: 'İskonto',
-    matrah: money(lineSum), malhizmetToplamTutari: money(lineSum), toplamIskonto: '0',
-    hesaplanankdv: money(taxSum), vergilerToplami: money(taxSum), vergilerDahilToplamTutar: money(lineSum + taxSum), odenecekTutar: money(lineSum + taxSum),
-    not: '', siparisNumarasi: '', siparisTarihi: '', fisNo: '', fisTarihi: '', fisSaati: ' ', fisTipi: ' ', zRaporNo: '', okcSeriNo: '',
+    matrah: money(netSum), malhizmetToplamTutari: money(grossSum), toplamIskonto: money(discSum),
+    // tevkifat is not part of vergilerToplami; it only lowers what the buyer pays
+    hesaplanankdv: money(taxSum), vergilerToplami: money(taxSum), vergilerDahilToplamTutar: money(netSum + taxSum),
+    odenecekTutar: money(netSum + taxSum - whSum),
+    not: input.note ?? '', siparisNumarasi: '', siparisTarihi: '', fisNo: '', fisTarihi: '', fisSaati: ' ', fisTipi: ' ', zRaporNo: '', okcSeriNo: '',
   };
-  return { form, lines: values, taxExclusive, taxTotal, payable };
+  return {
+    form, lines: values, gross: kurus(grossSum), discountTotal: kurus(discSum),
+    taxExclusive: kurus(netSum), taxTotal: kurus(taxSum), withholdingTotal: kurus(whSum), payable: kurus(netSum + taxSum - whSum),
+  };
 }
 
 /** What a portal draft was built from; a resumed run compares it with the Books draft as it is now. */
 export function draftFingerprint(d: { date: Date; taxId: string; lines: IssueLine[] }): string {
-  const key = JSON.stringify([gibDate(d.date), d.taxId, d.lines.map((l) => [l.name, l.quantity, l.unit, Number(l.rate.toFixed(6)), l.taxPercent])]);
+  const key = JSON.stringify([gibDate(d.date), d.taxId, d.lines.map((l) => {
+    const k: unknown[] = [l.name, l.quantity, l.unit, Number(l.rate.toFixed(6)), l.taxPercent];
+    // only present when used, so fingerprints of plain lines stay as they were
+    if (l.discountPercent || l.discountAmount) k.push(['d', l.discountPercent ?? 0, l.discountAmount ?? 0]);
+    if (l.withholdingCode) k.push(['w', l.withholdingCode]);
+    return k;
+  })]);
   return createHash('sha256').update(key).digest('hex').slice(0, 16);
 }
