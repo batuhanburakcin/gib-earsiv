@@ -13,4 +13,5 @@ GİB e-Arşiv Portal istemcisi (TypeScript, Node 20).
 ```sh
 npm install
 npm run typecheck
+npm test
 ```
