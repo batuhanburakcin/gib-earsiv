@@ -1,4 +1,6 @@
-/** Short-lived signed links to a signed invoice's PDF, so it can be opened on a phone and shared. */
+/** Short-lived signed links to a signed invoice's PDF (issued or received), so it can be opened on a phone and shared. */
+import type { InvoiceKind } from './service';
+
 const enc = new TextEncoder();
 
 async function hmac(secret: string, data: string): Promise<string> {
@@ -33,20 +35,26 @@ export function checkPassphrase(typed: string, configured: string | undefined): 
   return sameString(normalizePassphrase(typed), want) ? 'ok' : 'wrong';
 }
 
-export async function signPdfLink(base: string, secret: string, ettn: string, date: string, expires: number): Promise<string> {
-  const sig = await hmac(secret, `${ettn}|${date}|${expires}`);
+/** Issued-invoice links sign `ettn|date|exp` (as before); received ones add `|r` and carry k=r. */
+const payload = (ettn: string, date: string, exp: number, kind: InvoiceKind) => `${ettn}|${date}|${exp}${kind === 'received' ? '|r' : ''}`;
+
+export async function signPdfLink(base: string, secret: string, ettn: string, date: string, expires: number, kind: InvoiceKind = 'issued'): Promise<string> {
+  const sig = await hmac(secret, payload(ettn, date, expires, kind));
   const u = new URL(`/pdf/${encodeURIComponent(ettn)}`, base);
-  u.search = new URLSearchParams({ d: date, exp: String(expires), sig }).toString();
+  const q: Record<string, string> = { d: date, exp: String(expires), sig };
+  if (kind === 'received') q.k = 'r';
+  u.search = new URLSearchParams(q).toString();
   return u.toString();
 }
 
-export async function verifyPdfLink(url: URL, secret: string, nowSec: number): Promise<{ ettn: string; date: string } | null> {
+export async function verifyPdfLink(url: URL, secret: string, nowSec: number): Promise<{ ettn: string; date: string; kind: InvoiceKind } | null> {
   const m = /^\/pdf\/([^/]+)$/.exec(url.pathname);
   const date = url.searchParams.get('d') ?? '';
   const exp = Number(url.searchParams.get('exp'));
   const sig = url.searchParams.get('sig') ?? '';
+  const kind: InvoiceKind = url.searchParams.get('k') === 'r' ? 'received' : 'issued';
   if (!m || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(exp) || exp < nowSec) return null;
   const ettn = decodeURIComponent(m[1]);
-  if (!sameString(sig, await hmac(secret, `${ettn}|${date}|${exp}`))) return null;
-  return { ettn, date };
+  if (!sameString(sig, await hmac(secret, payload(ettn, date, exp, kind)))) return null;
+  return { ettn, date, kind };
 }

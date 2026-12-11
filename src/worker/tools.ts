@@ -1,8 +1,10 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { signPdfLink } from './link';
+import { OBJECTION_METHODS } from '../gib/client';
 import {
-  createDraft, deleteDraft, Deps, InvoiceRequest, listInvoices, previewInvoice, signedInvoice,
+  cancelRequest, createDraft, deleteDraft, Deps, InvoiceRequest, issuedInvoiceDetails, listInvoices, listReceivedInvoices,
+  listRequests, objectionRequest, previewInvoice, receivedInvoiceDetails, signedInvoice,
 } from './service';
 
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('YYYY-MM-DD');
@@ -12,7 +14,7 @@ const line = z.object({
   quantity: z.number().positive(),
   unit: z.string().describe("Odoo birim adı (Adet, m, Gün, Saat, m², kg, KWH, L, …)"),
   unitPrice: z.number().nonnegative().describe('KDV hariç birim fiyat, TRY'),
-  taxPercent: z.number().positive().describe('KDV oranı, ör. 20'),
+  taxPercent: z.number().min(0).describe('KDV oranı: 0, 1, 8, 10, 18 veya 20. 0 ise faturada exemptionCode/exemptionReason gerekir'),
   discountPercent: z.number().optional().describe("Odoo satırındaki İndirim %"),
   discountAmount: z.number().optional().describe('İskonto tutarı TRY (yüzde yerine)'),
   discountReason: z.string().optional(),
@@ -29,6 +31,12 @@ const invoice = z.object({
     street: z.string().optional(), district: z.string().optional(), city: z.string().optional(), postalCode: z.string().optional(),
   }).optional(),
   note: z.string().optional().describe('Faturanın not alanı, ör. Odoo fatura numarası'),
+  currency: z.string().optional().describe('Para birimi; yalnız TRY kesilir, başkası açık hata verir'),
+  invoiceDiscountPercent: z.number().optional().describe('Fatura geneli iskonto %; satırlara tutarlarıyla orantılı dağıtılır'),
+  invoiceDiscountAmount: z.number().optional().describe('Fatura geneli iskonto tutarı TRY (Odoo\'daki indirim satırı); yüzde yerine'),
+  invoiceDiscountReason: z.string().optional(),
+  exemptionCode: z.string().optional().describe('KDV %0 satırlar için GİB istisna kodu, ör. 301, 350'),
+  exemptionReason: z.string().optional().describe('İstisna sebebi, ör. "11/1-a Mal ihracatı"'),
   lines: z.array(line).min(1),
 });
 
@@ -46,7 +54,7 @@ async function run(fn: () => Promise<unknown>) {
 export interface ToolConfig { deps: Deps; publicUrl: string; linkSecret: string; nowSec(): number }
 
 export function buildServer(cfg: ToolConfig): McpServer {
-  const server = new McpServer({ name: 'fermion-gib-earsiv', version: '0.2.0' });
+  const server = new McpServer({ name: 'fermion-gib-earsiv', version: '0.3.0' });
   const { deps } = cfg;
 
   server.registerTool('gib_preview_invoice', {
@@ -69,13 +77,41 @@ export function buildServer(cfg: ToolConfig): McpServer {
     annotations: { readOnlyHint: true, openWorldHint: true },
   }, async ({ from, to }) => run(() => listInvoices(deps, from, to)));
 
-  server.registerTool('gib_invoice_pdf', {
-    description: "İmzalı bir faturanın PDF'ine 3 gün geçerli bir bağlantı verir (telefonda açıp WhatsApp'tan paylaşmak için). İmzasız taslaklar için çalışmaz.",
+  server.registerTool('gib_invoice_details', {
+    description: 'Kesilen (imzalı ya da taslak) bir faturanın satırlarını, KDV ve toplamlarını okur. Önce imzalı XML, olmazsa portal formu, o da olmazsa portal görünümünün metni döner.',
     inputSchema: z.object({ ettn: z.string().min(1), date: day.describe('Fatura tarihi, YYYY-MM-DD') }),
     annotations: { readOnlyHint: true, openWorldHint: true },
-  }, async ({ ettn, date }) => run(async () => {
-    const inv = await signedInvoice(deps, ettn, date, { pdf: false });
+  }, async ({ ettn, date }) => run(() => issuedInvoiceDetails(deps, ettn, date)));
+
+  server.registerTool('gib_list_received_invoices', {
+    description: "Size (Fermion Enerji'ye) kesilen e-Arşiv faturalarını listeler: GİB portalından kesilenler (kaynak: portal) ve entegratör üzerinden gelenler (kaynak: entegratör). "
+      + "En fazla 100 günlük aralık; 7'şer günlük parçalarla okunur. Okunamayan kısım 'uyarilar'da yazar. e-Fatura (e-Arşiv olmayan) gelen faturalar burada görünmez.",
+    inputSchema: z.object({ from: day, to: day }),
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  }, async ({ from, to }) => run(() => listReceivedInvoices(deps, from, to)));
+
+  server.registerTool('gib_received_invoice_details', {
+    description: 'Size kesilmiş bir faturanın satıcısını, satırlarını, KDV ve toplamlarını okur (önce imzalı XML, olmazsa portal görünümünün metni).',
+    inputSchema: z.object({ ettn: z.string().min(1), date: day.describe('Fatura tarihi, YYYY-MM-DD') }),
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  }, async ({ ettn, date }) => run(() => receivedInvoiceDetails(deps, ettn, date)));
+
+  server.registerTool('gib_invoice_pdf', {
+    description: "İmzalı bir faturanın PDF'ine 3 gün geçerli bir bağlantı verir (telefonda açıp WhatsApp'tan paylaşmak için). "
+      + "Size kesilmiş bir fatura için received: true verin. İmzasız taslaklar için çalışmaz.",
+    inputSchema: z.object({
+      ettn: z.string().min(1), date: day.describe('Fatura tarihi, YYYY-MM-DD'),
+      received: z.boolean().optional().describe('Size kesilmiş fatura ise true'),
+    }),
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  }, async ({ ettn, date, received }) => run(async () => {
     const expires = cfg.nowSec() + 3 * 24 * 3600;
+    if (received) {
+      // checks the document is there before handing out a link
+      const d = await receivedInvoiceDetails(deps, ettn, date);
+      return { belgeNumarasi: d.belgeNumarasi, pdf: await signPdfLink(cfg.publicUrl, cfg.linkSecret, ettn, date, expires, 'received'), gecerlilik: '3 gün' };
+    }
+    const inv = await signedInvoice(deps, ettn, date, { pdf: false });
     return { belgeNumarasi: inv.row.belgeNumarasi, pdf: await signPdfLink(cfg.publicUrl, cfg.linkSecret, ettn, date, expires), gecerlilik: '3 gün' };
   }));
 
@@ -84,6 +120,33 @@ export function buildServer(cfg: ToolConfig): McpServer {
     inputSchema: z.object({ ettn: z.string().min(1), date: day, reason: z.string().min(3) }),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   }, async ({ ettn, date, reason }) => run(async () => ({ silindi: await deleteDraft(deps, ettn, date, reason) })));
+
+  server.registerTool('gib_cancel_request', {
+    description: 'Kestiğiniz İMZALI bir fatura için GİB üzerinden alıcıya iptal talebi açar; alıcı kabul ederse fatura iptal olur. '
+      + 'Geri alınamaz ve alıcıya gider: YALNIZ kullanıcı bu fatura için açıkça "iptal talebi aç" dediğinde, fatura no ve sebebi ona gösterip onayını aldıktan sonra çağırın. '
+      + 'İmzasız taslaklar için gib_delete_draft kullanılır.',
+    inputSchema: z.object({ ettn: z.string().min(1), date: day, reason: z.string().min(3).describe('İptal sebebi') }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  }, async ({ ettn, date, reason }) => run(() => cancelRequest(deps, ettn, date, reason)));
+
+  server.registerTool('gib_objection_request', {
+    description: 'Size kesilmiş bir faturaya GİB üzerinden itiraz kaydı açar. İtiraz önce satıcıya noter, taahhütlü mektup, telgraf ya da KEP ile bildirilmiş olmalı; o bildirimin numarası ve tarihi verilir. '
+      + 'Geri alınamaz ve satıcıya gider: YALNIZ kullanıcı bu fatura için açıkça "itiraz et" dediğinde, fatura no, yöntem, dayanak belge ve sebebi ona gösterip onayını aldıktan sonra çağırın.',
+    inputSchema: z.object({
+      ettn: z.string().min(1), date: day.describe('Faturanın tarihi'),
+      method: z.enum(OBJECTION_METHODS as [string, ...string[]]).describe('İtirazın satıcıya bildirildiği yol'),
+      referenceId: z.string().min(1).describe('Noter/KEP/mektup bildiriminin numarası'),
+      referenceDate: day.describe('Bildirimin tarihi'),
+      reason: z.string().min(3).describe('İtiraz sebebi'),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  }, async (a) => run(() => objectionRequest(deps, a as any)));
+
+  server.registerTool('gib_list_requests', {
+    description: 'Kestiğiniz faturalar için size gelen iptal ve itiraz taleplerini listeler. En fazla 100 günlük aralık.',
+    inputSchema: z.object({ from: day, to: day }),
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  }, async ({ from, to }) => run(() => listRequests(deps, from, to)));
 
   return server;
 }

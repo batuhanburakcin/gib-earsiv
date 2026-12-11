@@ -25,6 +25,10 @@ export interface IssueLine {
   withholdingCode?: string;
 }
 export interface IssueAddress { street?: string; city?: string; district?: string; postalCode?: string }
+/** A discount on the whole invoice; spread over the lines in proportion to their amounts. */
+export interface InvoiceDiscount { percent?: number; amount?: number; reason?: string }
+/** KDV exemption for an invoice whose lines all carry KDV %0 (e.g. 301, 350). */
+export interface KdvExemption { code: string; reason: string }
 export interface IssueInput {
   date: Date;
   /** HH:mm:ss */
@@ -36,6 +40,10 @@ export interface IssueInput {
   lines: IssueLine[];
   /** free text shown on the invoice (the portal's "Not" field) */
   note?: string;
+  /** ISO 4217; only TRY is issued here */
+  currency?: string;
+  invoiceDiscount?: InvoiceDiscount;
+  exemption?: KdvExemption;
 }
 export interface IssueLineValues { lineExtension: number; taxAmount: number; discount?: number; withholding?: number }
 export interface IssueForm {
@@ -47,6 +55,9 @@ export interface IssueForm {
   /** what the buyer pays: matrah + KDV − tevkifat */
   payable: number;
 }
+
+/** KDV rates the portal's form offers. */
+export const KDV_RATES = [0, 1, 8, 10, 18, 20];
 
 /** Exact decimal arithmetic in integer units (floats round some half-kuruş values down). */
 const scaled = (n: number, decimals: number) => BigInt(Math.round(n * 10 ** decimals));
@@ -64,41 +75,104 @@ function recipientNames(input: IssueInput): { aliciUnvan: string; aliciAdi: stri
   return { aliciUnvan: '', aliciAdi: adi, aliciSoyadi: soyadi };
 }
 
+interface Priced { line: IssueLine; code: string; grossK: bigint; discK: bigint; reason: string }
+
+function priceLine(l: IssueLine): Priced {
+  const code = CODE_BY_UNIT[l.unit];
+  if (!code) throw new IssueError(`"${l.unit}" biriminin GİB karşılığı tanımlı değil (${l.name})`);
+  if (!(l.quantity > 0)) throw new IssueError(`Miktar sıfırdan büyük olmalı (${l.name})`);
+  if (!(l.rate >= 0)) throw new IssueError(`Birim fiyat negatif olamaz (${l.name})`);
+  if (!KDV_RATES.includes(l.taxPercent)) throw new IssueError(`KDV oranı ${KDV_RATES.join(', ')} olabilir; "${l.taxPercent}" geçersiz (${l.name})`);
+  // quantity ≤ 3 decimals, price ≤ 6 decimals: product in 1e-9 units → kuruş, half-up
+  const grossK = halfUpDiv(scaled(l.quantity, 3) * scaled(l.rate, 6), 10n ** 7n);
+  const hasPct = l.discountPercent !== undefined && l.discountPercent !== 0;
+  const hasAmt = l.discountAmount !== undefined && l.discountAmount !== 0;
+  if (hasPct && hasAmt) throw new IssueError(`İskonto için yüzde ya da tutar verin, ikisini birden değil (${l.name})`);
+  let discK = 0n;
+  if (hasPct) {
+    if (!(l.discountPercent! > 0 && l.discountPercent! <= 100)) throw new IssueError(`İskonto yüzdesi 0 ile 100 arasında olmalı (${l.name})`);
+    discK = halfUpDiv(grossK * scaled(l.discountPercent!, 2), 10_000n);
+  } else if (hasAmt) {
+    if (!(l.discountAmount! > 0)) throw new IssueError(`İskonto tutarı negatif olamaz (${l.name})`);
+    discK = scaled(l.discountAmount!, 2);
+    if (discK > grossK) throw new IssueError(`İskonto satır tutarından büyük (${l.name})`);
+  }
+  return { line: l, code, grossK, discK, reason: discK ? (l.discountReason ?? '') : '' };
+}
+
 /**
- * The portal's "Fatura Oluştur" form for a TRY sale, with optional line discounts and KDV tevkifat.
- * Amounts follow GİB's own arithmetic, per line in kuruş, half-up:
+ * Spreads a whole-invoice discount over the lines in proportion to their amounts after line discounts,
+ * in kuruş; the rounding remainder goes to the largest line. The portal has only line discounts.
+ */
+function spreadInvoiceDiscount(lines: Priced[], d: InvoiceDiscount): void {
+  const hasPct = d.percent !== undefined && d.percent !== 0;
+  const hasAmt = d.amount !== undefined && d.amount !== 0;
+  if (!hasPct && !hasAmt) return;
+  if (hasPct && hasAmt) throw new IssueError('Fatura geneli iskonto için yüzde ya da tutar verin, ikisini birden değil');
+  const nets = lines.map((p) => p.grossK - p.discK);
+  const total = nets.reduce((a, b) => a + b, 0n);
+  let wantK: bigint;
+  if (hasPct) {
+    if (!(d.percent! > 0 && d.percent! <= 100)) throw new IssueError('Fatura geneli iskonto yüzdesi 0 ile 100 arasında olmalı');
+    wantK = halfUpDiv(total * scaled(d.percent!, 2), 10_000n);
+  } else {
+    if (!(d.amount! > 0)) throw new IssueError('Fatura geneli iskonto tutarı negatif olamaz');
+    wantK = scaled(d.amount!, 2);
+  }
+  if (wantK > total) throw new IssueError('Fatura geneli iskonto, satırların toplamından büyük');
+  if (wantK === 0n) return;
+  let given = 0n;
+  const shares = nets.map((n) => {
+    const s = total === 0n ? 0n : (wantK * n) / total;
+    given += s;
+    return s;
+  });
+  let big = 0;
+  nets.forEach((n, i) => { if (n > nets[big]) big = i; });
+  shares[big] += wantK - given;
+  const reason = d.reason?.trim() || 'Fatura geneli iskonto';
+  lines.forEach((p, i) => {
+    if (!shares[i]) return;
+    p.discK += shares[i];
+    p.reason = p.reason ? `${p.reason}; ${reason}` : reason;
+  });
+}
+
+/**
+ * The portal's "Fatura Oluştur" form for a TRY sale, with optional line and whole-invoice discounts,
+ * KDV tevkifat, and KDV %0 with an exemption. Amounts follow GİB's own arithmetic, per line in kuruş, half-up:
  * gross = qty × price, discount = gross × % (or the amount given), amount = gross − discount,
  * VAT = amount × rate, tevkifat = VAT × code's percent; totals are sums of those.
  */
 export function buildIssueForm(input: IssueInput): IssueForm {
   if (!/^\d{10,11}$/.test(input.taxId)) throw new IssueError(`Alıcının VKN/TCKN'si geçersiz: "${input.taxId}"`);
   if (!input.lines.length) throw new IssueError('Faturada satır yok');
+  const currency = (input.currency ?? 'TRY').trim().toUpperCase();
+  if (currency !== 'TRY' && currency !== 'TL') {
+    throw new IssueError(`Yalnız TL fatura kesilebiliyor; ${currency} faturayı GİB portalında elle, döviz kuruyla kesin`);
+  }
   const names = recipientNames(input);
+  const priced = input.lines.map(priceLine);
+  if (input.invoiceDiscount) spreadInvoiceDiscount(priced, input.invoiceDiscount);
+
+  const zero = priced.filter((p) => p.line.taxPercent === 0);
+  let exemptNote = '';
+  if (zero.length) {
+    const ex = input.exemption;
+    if (!ex || !/^\d{3}$/.test(ex.code.trim()) || !ex.reason.trim()) {
+      throw new IssueError('KDV %0 satır için GİB istisna kodu (3 hane, ör. 301) ve sebebi gerekli');
+    }
+    if (zero.length !== priced.length) throw new IssueError('KDV %0 ve KDV\'li satırlar aynı faturada olamaz; ayrı fatura kesin');
+    if (priced.some((p) => p.line.withholdingCode)) throw new IssueError('KDV istisnalı faturada tevkifat olamaz');
+    exemptNote = `KDV İstisna: ${ex.code.trim()} - ${ex.reason.trim()}`;
+  } else if (input.exemption) {
+    throw new IssueError('İstisna kodu yalnız tüm satırları KDV %0 olan faturada kullanılır');
+  }
+
   const values: IssueLineValues[] = [];
   let grossSum = 0n, discSum = 0n, netSum = 0n, taxSum = 0n, whSum = 0n;
-  const table = input.lines.map((l) => {
-    const code = CODE_BY_UNIT[l.unit];
-    if (!code) throw new IssueError(`"${l.unit}" biriminin GİB karşılığı tanımlı değil (${l.name})`);
-    if (!(l.quantity > 0)) throw new IssueError(`Miktar sıfırdan büyük olmalı (${l.name})`);
-    if (!(l.rate >= 0)) throw new IssueError(`Birim fiyat negatif olamaz (${l.name})`);
-    if (!(l.taxPercent > 0)) throw new IssueError(`KDV %0 satır desteklenmiyor (istisna sebebi gerekir): ${l.name}`);
-    // quantity ≤ 3 decimals, price ≤ 6 decimals, rate ≤ 2 decimals: product in 1e-9 units → kuruş, half-up
-    const grossK = halfUpDiv(scaled(l.quantity, 3) * scaled(l.rate, 6), 10n ** 7n);
-    const hasPct = l.discountPercent !== undefined && l.discountPercent !== 0;
-    const hasAmt = l.discountAmount !== undefined && l.discountAmount !== 0;
-    if (hasPct && hasAmt) throw new IssueError(`İskonto için yüzde ya da tutar verin, ikisini birden değil (${l.name})`);
-    let discK = 0n;
-    let discPct = 0;
-    if (hasPct) {
-      if (!(l.discountPercent! > 0 && l.discountPercent! <= 100)) throw new IssueError(`İskonto yüzdesi 0 ile 100 arasında olmalı (${l.name})`);
-      discK = halfUpDiv(grossK * scaled(l.discountPercent!, 2), 10_000n);
-      discPct = l.discountPercent!;
-    } else if (hasAmt) {
-      if (!(l.discountAmount! > 0)) throw new IssueError(`İskonto tutarı negatif olamaz (${l.name})`);
-      discK = scaled(l.discountAmount!, 2);
-      if (discK > grossK) throw new IssueError(`İskonto satır tutarından büyük (${l.name})`);
-      discPct = grossK === 0n ? 0 : Number(((Number(discK) / Number(grossK)) * 100).toFixed(2));
-    }
+  const table = priced.map(({ line: l, code, grossK, discK, reason }) => {
+    const discPct = grossK === 0n || !discK ? 0 : Number(((Number(discK) / Number(grossK)) * 100).toFixed(2));
     const netK = grossK - discK;
     const taxK = halfUpDiv(netK * scaled(l.taxPercent, 2), 10_000n);
     let whK = 0n;
@@ -115,7 +189,7 @@ export function buildIssueForm(input: IssueInput): IssueForm {
     const row: Record<string, unknown> = {
       malHizmet: l.name, miktar: plain(l.quantity), birim: code, birimFiyat: plain(l.rate), fiyat: money(grossK),
       iskontoArttm: 'İskonto', iskontoOrani: discK ? plain(discPct) : '0', iskontoTutari: discK ? money(discK) : '0',
-      iskontoNedeni: discK ? (l.discountReason ?? '') : '', malHizmetTutari: money(netK),
+      iskontoNedeni: reason, malHizmetTutari: money(netK),
       kdvOrani: plain(l.taxPercent), vergiOrani: '0', kdvTutari: money(taxK), vergininKdvTutari: '0',
       ozelMatrahTutari: '0', hesaplananotvtevkifatakatkisi: '0',
     };
@@ -126,10 +200,12 @@ export function buildIssueForm(input: IssueInput): IssueForm {
     return row;
   });
   const a = input.address;
+  const faturaTipi = zero.length ? 'ISTISNA' : whSum > 0n ? 'TEVKIFAT' : 'SATIS';
+  const note = [exemptNote, input.note ?? ''].filter(Boolean).join(' | ');
   const form: Record<string, unknown> = {
     // empty, as the portal's own form sends it: GİB generates the ETTN
     faturaUuid: '', belgeNumarasi: '', faturaTarihi: gibDate(input.date), saat: input.time,
-    paraBirimi: 'TRY', dovzTLkur: '0', faturaTipi: whSum > 0n ? 'TEVKIFAT' : 'SATIS', hangiTip: '5000/30000',
+    paraBirimi: 'TRY', dovzTLkur: '0', faturaTipi, hangiTip: '5000/30000',
     vknTckn: input.taxId, ...names,
     binaAdi: '', binaNo: '', kapiNo: '', kasabaKoy: '', vergiDairesi: input.recipient.vergiDairesi,
     ulke: 'Türkiye', bulvarcaddesokak: a.street ?? '', irsaliyeNumarasi: '', irsaliyeTarihi: '',
@@ -140,7 +216,7 @@ export function buildIssueForm(input: IssueInput): IssueForm {
     // tevkifat is not part of vergilerToplami; it only lowers what the buyer pays
     hesaplanankdv: money(taxSum), vergilerToplami: money(taxSum), vergilerDahilToplamTutar: money(netSum + taxSum),
     odenecekTutar: money(netSum + taxSum - whSum),
-    not: input.note ?? '', siparisNumarasi: '', siparisTarihi: '', fisNo: '', fisTarihi: '', fisSaati: ' ', fisTipi: ' ', zRaporNo: '', okcSeriNo: '',
+    not: note, siparisNumarasi: '', siparisTarihi: '', fisNo: '', fisTarihi: '', fisSaati: ' ', fisTipi: ' ', zRaporNo: '', okcSeriNo: '',
   };
   return {
     form, lines: values, gross: kurus(grossSum), discountTotal: kurus(discSum),

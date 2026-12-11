@@ -97,7 +97,7 @@ test('imzalı fatura silinmez; taslak silinir', async () => {
 test('PDF bağlantısı imzalı ve süreli', async () => {
   const link = new URL(await signPdfLink('https://fatura.fermionenerji.com', 'gizli-anahtar', 's-1', '2026-12-11', 2000));
   assert.equal(link.host, 'fatura.fermionenerji.com');
-  assert.deepEqual(await verifyPdfLink(link, 'gizli-anahtar', 1000), { ettn: 's-1', date: '2026-12-11' });
+  assert.deepEqual(await verifyPdfLink(link, 'gizli-anahtar', 1000), { ettn: 's-1', date: '2026-12-11', kind: 'issued' });
   assert.equal(await verifyPdfLink(link, 'gizli-anahtar', 3000), null, 'süresi dolmuş');
   assert.equal(await verifyPdfLink(link, 'baska-anahtar', 1000), null);
   link.searchParams.set('d', '2026-12-12');
