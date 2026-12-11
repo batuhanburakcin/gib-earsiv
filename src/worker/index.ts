@@ -3,7 +3,7 @@ import { createMcpHandler } from 'agents/mcp/server';
 import { depsFor } from './deps';
 import type { Env } from './env';
 import { MIN_PASSPHRASE, checkPassphrase, verifyPdfLink } from './link';
-import { signedInvoice } from './service';
+import { invoicePdf } from './service';
 import { buildServer } from './tools';
 
 const escape = (v: string) => v.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
@@ -20,7 +20,7 @@ function consentPage(d: ConsentDescription, handle: string, error = ''): string 
 <p>${d.clientDomain ? `Yayıncı: <strong>${escape(d.clientDomain)}</strong>.` : 'Bu uygulama kendini kaydetti; adı doğrulanmadı.'}
 Erişim <strong>${escape(d.redirectHost)}</strong> adresine gönderilecek.</p>
 ${d.redirectIsLoopback ? '<p><strong>Erişim bilgisayarınızdaki bir uygulamaya gidecek.</strong> Girişi az önce oradan başlattıysanız devam edin.</p>' : ''}
-<p>İzin verirseniz bu uygulama GİB portalında taslak fatura oluşturabilir, faturaları listeleyebilir ve imzalı faturaların PDF'ini hazırlayabilir. İmza (SMS) yine sizde kalır.</p>
+<p>İzin verirseniz bu uygulama GİB portalında taslak fatura oluşturabilir, kestiğiniz ve size kesilen faturaları okuyabilir, PDF hazırlayabilir ve onayınızla iptal ya da itiraz talebi açabilir. İmza (SMS) yine sizde kalır.</p>
 ${error ? `<p style="color:#b00">${escape(error)}</p>` : ''}
 <form method="post">
 <input type="hidden" name="handle" value="${escape(handle)}">
@@ -78,11 +78,11 @@ async function pdf(req: Request, env: Env): Promise<Response> {
   if (!env.LINK_SECRET) return new Response('Not found', { status: 404 });
   const ok = await verifyPdfLink(new URL(req.url), env.LINK_SECRET, Math.floor(Date.now() / 1000));
   if (!ok) return new Response('Bağlantının süresi dolmuş ya da geçersiz.', { status: 403, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
-  const inv = await signedInvoice(depsFor(env), ok.ettn, ok.date, { pdf: true });
-  return new Response(inv.pdf!, {
+  const inv = await invoicePdf(depsFor(env), ok.ettn, ok.date, ok.kind);
+  return new Response(inv.pdf, {
     headers: {
       'Content-Type': 'application/pdf',
-      'Content-Disposition': `inline; filename="${inv.row.belgeNumarasi.replace(/[^A-Za-z0-9_-]/g, '')}.pdf"`,
+      'Content-Disposition': `inline; filename="${inv.belgeNumarasi.replace(/[^A-Za-z0-9_-]/g, '')}.pdf"`,
       'Cache-Control': 'private, no-store',
       'X-Robots-Tag': 'noindex',
     },

@@ -22,10 +22,16 @@ Claude, Odoo'daki onaylı müşteri faturasını okur ve bu bağlayıcıyla GİB
 
 | Araç | Ne yapar |
 | --- | --- |
-| `gib_preview_invoice` | Tutarları hesaplar (iskonto, KDV, tevkifat, ödenecek). GİB'e bağlanmaz. |
-| `gib_create_draft` | Portalda imzasız taslak oluşturur, ETTN ve belge numarasını döner. Aynı fatura için tekrar denemez. |
-| `gib_list_invoices` | Tarih aralığındaki faturaları ve taslakları listeler (en fazla 7 gün). |
-| `gib_invoice_pdf` | İmzalı faturanın PDF'ine 3 gün geçerli, imzalı bir bağlantı verir (WhatsApp'tan paylaşmak için). |
+| `gib_preview_invoice` | Tutarları hesaplar (satır ve fatura geneli iskonto, KDV, tevkifat, KDV %0 istisna, ödenecek). GİB'e bağlanmaz. |
+| `gib_create_draft` | Portalda imzasız taslak oluşturur, ETTN ve belge numarasını döner. Aynı fatura için tekrar denemez. Yalnız TL. |
+| `gib_list_invoices` | Kesilen faturaları ve taslakları listeler (en fazla 100 gün, 7'şer günlük parçalarla). |
+| `gib_invoice_details` | Kesilen bir faturanın satırlarını, KDV ve toplamlarını okur (XML, yoksa portal formu, yoksa görünüm metni). |
+| `gib_list_received_invoices` | Size kesilen e-Arşiv faturalarını listeler: portaldan ve entegratörden gelenler (en fazla 100 gün). |
+| `gib_received_invoice_details` | Size kesilen bir faturanın satıcısını, satırlarını ve toplamlarını okur. |
+| `gib_invoice_pdf` | İmzalı faturanın (kesilen ya da `received: true` ile gelen) PDF'ine 3 gün geçerli, imzalı bir bağlantı verir. |
+| `gib_cancel_request` | İmzalı kendi faturanız için alıcıya iptal talebi açar. Yalnız açık onayınızla. |
+| `gib_objection_request` | Size kesilen faturaya itiraz kaydı açar (noter, taahhütlü mektup, telgraf ya da KEP bildirimiyle). Yalnız açık onayınızla. |
+| `gib_list_requests` | Faturalarınız için size gelen iptal ve itiraz taleplerini listeler. |
 | `gib_delete_draft` | İmzasız taslağı siler. İmzalı fatura silinmez. |
 
 İskonto: Odoo satırındaki "İndirim %" `discountPercent` olarak gelir; tutar olarak iskonto için `discountAmount`. Tevkifat: Odoo vergisindeki oran (ör. `WH 20% (9/10)` → `9/10`) ve GİB kodu (ör. `613`) birlikte verilir; kod oranla uyuşmazsa fatura reddedilir.

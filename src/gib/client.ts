@@ -17,6 +17,10 @@ export interface GibListRow {
   aliciUnvanAdSoyad?: string;
   saticiVknTckn?: string;
   saticiUnvanAdSoyad?: string;
+  /** received documents: the portal's own record id and total, needed for an objection */
+  faturaOid?: string;
+  toplamTutar?: string | number;
+  [field: string]: unknown;
 }
 export interface GibDocument { xml: string; html: string }
 export interface Recipient { unvan: string; adi: string; soyadi: string; vergiDairesi: string }
@@ -32,8 +36,14 @@ const isSessionError = (body: any) => Boolean(body?.error)
 function messagesOf(body: any): string {
   const m = body?.messages;
   if (!Array.isArray(m) || m.length === 0) return 'bilinmeyen hata';
-  return m.map((x: any) => (typeof x === 'string' ? x : x?.text ?? JSON.stringify(x))).join('; ');
+  const text = m.map((x: any) => (typeof x === 'string' ? x : x?.text ?? JSON.stringify(x))).join('; ');
+  // the portal answers this both for a missing permission and for a stale session
+  if (/yetkiniz yok/i.test(text)) return `${text} (GİB bu işleme izin vermedi; portalda bu ekranın sizde açık olduğunu kontrol edin)`;
+  return text;
 }
+
+export type ObjectionMethod = 'NOTER' | 'TAAHHUTLU_MEKTUP' | 'TELGRAF' | 'KEP';
+export const OBJECTION_METHODS: ObjectionMethod[] = ['NOTER', 'TAAHHUTLU_MEKTUP', 'TELGRAF', 'KEP'];
 
 /** Read-side client for the e-Arşiv Portal. Never logs credentials or the session token. */
 export class GibClient {
@@ -91,6 +101,34 @@ export class GibClient {
     return this.list('EARSIV_PORTAL_ADIMA_KESILEN_BELGELERI_GETIR', 'RG_ALICI_TASLAKLAR', {
       baslangic: gibDate(from), bitis: gibDate(to), hourlySearchInterval: 'NONE',
     });
+  }
+
+  /** Documents a GİB integrator issued to this user ("Portal Harici Adıma Düzenlenen Belgeler"). */
+  listReceivedExternal(from: Date, to: Date): Promise<GibListRow[]> {
+    return this.list('EARSIV_PORTAL_ENTEGRATOR_ADIMA_DUZENLENENLER_SORGULA', 'RG_ALICI_ENTEGRATOR', {
+      baslangic: gibDate(from), bitis: gibDate(to), saticiVknTckn: '', belgeTuru: '', faturaNo: '',
+    });
+  }
+
+  /** Cancellation and objection requests sent to this user about invoices they issued. */
+  listRequests(from: Date, to: Date): Promise<GibListRow[]> {
+    return this.list('EARSIV_PORTAL_GELEN_IPTAL_ITIRAZ_TALEPLERINI_GETIR', 'RG_IPTALITIRAZTASLAKLAR', {
+      baslangic: gibDate(from), bitis: gibDate(to),
+    });
+  }
+
+  /** The portal's own form data for a document this user issued (lines and totals), signed or not. */
+  async invoiceForm(ettn: string): Promise<Record<string, any>> {
+    const d = (await this.dispatch('EARSIV_PORTAL_FATURA_GETIR', 'RG_BASITFATURA', { ettn }))?.data;
+    if (!d || typeof d !== 'object') throw new GibError(`${ettn}: GİB fatura bilgisi boş döndü`);
+    return d;
+  }
+
+  /** The portal's HTML view of a document. */
+  async invoiceHtml(ettn: string, onayDurumu: string, pageName = 'RG_TASLAKLAR'): Promise<string> {
+    const d = (await this.dispatch('EARSIV_PORTAL_FATURA_GOSTER', pageName, { ettn, onayDurumu }))?.data;
+    if (typeof d !== 'string' || !d.trim()) throw new GibError(`${ettn}: GİB HTML görünümü boş döndü`);
+    return d;
   }
 
   async download(row: GibListRow): Promise<GibDocument> {
@@ -153,6 +191,26 @@ export class GibClient {
 
   async deleteDraft(row: GibListRow, reason: string): Promise<void> {
     await this.write('EARSIV_PORTAL_FATURA_SIL', 'RG_BASITTASLAKLAR', { silinecekler: [row], aciklama: reason });
+  }
+
+  /** Asks the buyer to accept cancelling a signed invoice this user issued. Never retried. */
+  async cancelRequest(row: GibListRow, reason: string): Promise<string> {
+    const d = (await this.write('EARSIV_PORTAL_IPTAL_TALEBI_OLUSTUR', 'RG_TASLAKLAR', {
+      ettn: row.ettn, onayDurumu: row.onayDurumu, belgeTuru: row.belgeTuru || 'FATURA', talepAciklama: reason,
+    }))?.data;
+    return typeof d === 'string' ? d : JSON.stringify(d ?? '');
+  }
+
+  /** Objects to a document issued to this user, citing the notice sent to the seller. Never retried. */
+  async objectionRequest(row: GibListRow, o: { method: ObjectionMethod; referenceId: string; referenceDate: Date; reason: string }): Promise<string> {
+    const total = Number(row.toplamTutar);
+    const d = (await this.write('EARSIV_PORTAL_ITIRAZ_TALEBI_OLUSTUR', 'RG_ALICI_TASLAKLAR', {
+      ettn: row.ettn, faturaOid: String(row.faturaOid ?? ''), toplamTutar: Number.isFinite(total) ? total.toFixed(2) : String(row.toplamTutar ?? ''),
+      saticiVknTckn: String(row.saticiVknTckn ?? ''), belgeNumarasi: row.belgeNumarasi, onayDurumu: row.onayDurumu,
+      belgeTuru: row.belgeTuru || 'FATURA', itirazYontemi: o.method, referansBelgeId: o.referenceId,
+      referansBelgeTarihi: gibDate(o.referenceDate), talepAciklama: o.reason,
+    }))?.data;
+    return typeof d === 'string' ? d : JSON.stringify(d ?? '');
   }
 
   async phoneNumber(): Promise<string> {
