@@ -9,8 +9,8 @@
   "workers_dev": false,
   "vars": {
     "PUBLIC_URL": "https://fatura.fermionenerji.com",
-    // test portal first; delete this line (or set it to "") to issue real invoices
-    "GIB_BASE_URL": "https://earsivportaltest.efatura.gov.tr"
+    // live e-Arşiv portal; set to https://earsivportaltest.efatura.gov.tr to try things on the test portal
+    "GIB_BASE_URL": "https://earsivportal.efatura.gov.tr"
   },
   // Wrangler creates the namespace on first deploy and keeps its id
   "kv_namespaces": [{ "binding": "OAUTH_KV" }],

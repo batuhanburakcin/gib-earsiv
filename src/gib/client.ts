@@ -4,6 +4,8 @@ import { gibDate } from './dates';
 
 export class GibError extends Error {}
 export class GibSessionError extends GibError {}
+/** The portal refuses a second login while another session for the same user is open. */
+export class GibBusyError extends GibError {}
 
 export interface GibListRow {
   ettn: string;
@@ -24,7 +26,8 @@ const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** The portal reports an expired session as message type 4. */
-const isSessionError = (body: any) => Boolean(body?.error) && String(body?.messages?.[0]?.type) === '4';
+const isSessionError = (body: any) => Boolean(body?.error)
+  && (String(body?.messages?.[0]?.type) === '4' || /oturum|clientip/i.test(messagesOf(body)));
 
 function messagesOf(body: any): string {
   const m = body?.messages;
@@ -54,7 +57,11 @@ export class GibClient {
     const body = await this.postForm('/earsiv-services/assos-login', {
       assoscmd: 'anologin', rtype: 'json', userid, sifre: password, sifre2: password, parola: '1',
     });
-    if (!body?.token) throw new GibError(`GİB girişi başarısız: ${messagesOf(body)}`);
+    if (!body?.token) {
+      const msg = messagesOf(body);
+      if (/birden fazla giri/i.test(msg)) throw new GibBusyError(`GİB girişi başarısız: ${msg}`);
+      throw new GibError(`GİB girişi başarısız: ${msg}`);
+    }
     this.token = String(body.token);
   }
 
