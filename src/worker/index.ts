@@ -2,7 +2,7 @@ import OAuthProvider, { AuthorizationError, CimdFetchError, type ConsentDescript
 import { createMcpHandler } from 'agents/mcp/server';
 import { depsFor } from './deps';
 import type { Env } from './env';
-import { sameString, verifyPdfLink } from './link';
+import { MIN_PASSPHRASE, checkPassphrase, verifyPdfLink } from './link';
 import { signedInvoice } from './service';
 import { buildServer } from './tools';
 
@@ -45,8 +45,15 @@ async function authorize(req: Request, env: Env): Promise<Response> {
       const denied = await oauth.denyConsent(req, handle);
       return new Response(null, { status: 302, headers: denied.headers });
     }
-    const pass = String(form.get('passphrase') ?? '');
-    if (!env.OWNER_PASSPHRASE || env.OWNER_PASSPHRASE.length < 20 || !sameString(pass, env.OWNER_PASSPHRASE)) {
+    const check = checkPassphrase(String(form.get('passphrase') ?? ''), env.OWNER_PASSPHRASE);
+    if (check === 'not_set' || check === 'too_short') {
+      // a setup problem on the owner's side; nobody can sign in until it is fixed
+      const why = check === 'not_set'
+        ? 'Cloudflare\'de <code>OWNER_PASSPHRASE</code> tanımlı değil.'
+        : `Cloudflare'deki <code>OWNER_PASSPHRASE</code> en az ${MIN_PASSPHRASE} karakter olmalı.`;
+      return html(`<h1>Kurulum eksik</h1><p>${why} Worker &gt; Settings &gt; Variables and Secrets altında Secret olarak girin, sonra bağlantıyı Claude'dan yeniden başlatın.</p>`, 500);
+    }
+    if (check === 'wrong') {
       await new Promise((r) => setTimeout(r, 1500)); // slows guessing
       // the handle is single-use only once approved/denied, so the owner can retry on the same page
       return html('<h1>Parola yanlış</h1><p>Geri dönüp tekrar deneyin, ya da bağlantıyı Claude\'dan yeniden başlatın.</p>', 403);

@@ -40,7 +40,7 @@ Claude, Odoo'daki onaylı müşteri faturasını okur ve bu bağlayıcıyla GİB
 
 2. **Gizli değerleri girin.** Cloudflare panelinde Worker > Settings > Variables and Secrets > Add, tür "Secret":
    - `GIB_USERID`, `GIB_PASSWORD` — e-Arşiv portal kullanıcı kodu ve şifresi
-   - `OWNER_PASSPHRASE` — Claude'u bağlarken gireceğiniz parola (en az 20 karakter)
+   - `OWNER_PASSPHRASE` — Claude'u bağlarken gireceğiniz parola (en az 8 karakter; baştaki ve sondaki boşluklar yok sayılır)
    - `LINK_SECRET` — PDF bağlantılarını imzalamak için rastgele en az 32 karakter
 
    (Terminalden: `npx wrangler secret put GIB_USERID` vb.) Bu değerler depoya hiç yazılmaz.
