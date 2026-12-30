@@ -35,6 +35,20 @@ export function checkPassphrase(typed: string, configured: string | undefined): 
   return sameString(normalizePassphrase(typed), want) ? 'ok' : 'wrong';
 }
 
+/** YYYY-MM-DD from the portal's dd-MM-yyyy (or dd/MM/yyyy). */
+export function rowDate(belgeTarihi: unknown): string | undefined {
+  const m = /^(\d{2})[-/.](\d{2})[-/.](\d{4})/.exec(String(belgeTarihi ?? '').trim());
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : undefined;
+}
+
+/** The owner's signing page, opened on one draft. Carries no secret: the page asks for the passphrase. */
+export function signPageUrl(base: string, ettn?: string, date?: string): string {
+  const u = new URL('/imza', base);
+  if (ettn) u.searchParams.set('ettn', ettn);
+  if (ettn && date) u.searchParams.set('d', date);
+  return u.toString();
+}
+
 /** Issued-invoice links sign `ettn|date|exp` (as before); received ones add `|r` and carry k=r. */
 const payload = (ettn: string, date: string, exp: number, kind: InvoiceKind) => `${ettn}|${date}|${exp}${kind === 'received' ? '|r' : ''}`;
 

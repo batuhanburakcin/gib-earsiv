@@ -18,6 +18,7 @@
     "src/worker/index.ts",
     "src/worker/env.ts",
     "src/worker/deps.ts",
-    "src/worker/tools.ts"
+    "src/worker/tools.ts",
+    "src/worker/signObject.ts"
   ]
 }

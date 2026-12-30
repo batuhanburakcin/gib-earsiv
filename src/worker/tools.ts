@@ -1,10 +1,10 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { signPdfLink } from './link';
+import { rowDate, signPageUrl, signPdfLink } from './link';
 import { OBJECTION_METHODS } from '../gib/client';
 import {
   cancelRequest, createDraft, deleteDraft, Deps, InvoiceRequest, issuedInvoiceDetails, listInvoices, listReceivedInvoices,
-  listRequests, objectionRequest, previewInvoice, receivedInvoiceDetails, signedInvoice,
+  listRequests, objectionRequest, previewInvoice, receivedInvoiceDetails, signedInvoice, UNSIGNED,
 } from './service';
 
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('YYYY-MM-DD');
@@ -54,7 +54,7 @@ async function run(fn: () => Promise<unknown>) {
 export interface ToolConfig { deps: Deps; publicUrl: string; linkSecret: string; nowSec(): number }
 
 export function buildServer(cfg: ToolConfig): McpServer {
-  const server = new McpServer({ name: 'fermion-gib-earsiv', version: '0.3.0' });
+  const server = new McpServer({ name: 'fermion-gib-earsiv', version: '0.4.0' });
   const { deps } = cfg;
 
   server.registerTool('gib_preview_invoice', {
@@ -66,16 +66,23 @@ export function buildServer(cfg: ToolConfig): McpServer {
   server.registerTool('gib_create_draft', {
     description: "e-Arşiv portalında İMZASIZ fatura taslağı oluşturur ve ETTN'yi döner. Taslağı imzalamak (SMS) kullanıcının işidir. "
       + 'Aynı fatura için iki kez çağırmayın: önce gib_list_invoices ile o günün taslaklarına bakın. '
-      + "ETTN bulunamazsa 'candidates' döner; tekrar denemeyin.",
+      + "ETTN bulunamazsa 'candidates' döner; tekrar denemeyin. "
+      + "Dönen 'imzaAdresi'ni kullanıcıya verin: SMS'i orada kendisi ister ve kodu orada kendisi yazar. SMS kodunu sohbette istemeyin, almayın.",
     inputSchema: invoice,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-  }, async (args) => run(() => createDraft(deps, args as InvoiceRequest)));
+  }, async (args) => run(async () => {
+    const r = await createDraft(deps, args as InvoiceRequest);
+    return { ...r, imzaAdresi: signPageUrl(cfg.publicUrl, r.ettn, args.date) };
+  }));
 
   server.registerTool('gib_list_invoices', {
-    description: "Portalda düzenlenen faturaları ve taslakları listeler (ETTN, belge no, alıcı, onay durumu). En fazla 100 günlük aralık; portal 7'şer günlük parçalarla okunur.",
+    description: "Portalda düzenlenen faturaları ve taslakları listeler (ETTN, belge no, alıcı, onay durumu). En fazla 100 günlük aralık; portal 7'şer günlük parçalarla okunur. "
+      + "İmzasız taslaklarda kullanıcının SMS ile imzalayacağı 'imzaAdresi' de döner.",
     inputSchema: z.object({ from: day, to: day }),
     annotations: { readOnlyHint: true, openWorldHint: true },
-  }, async ({ from, to }) => run(() => listInvoices(deps, from, to)));
+  }, async ({ from, to }) => run(async () => (await listInvoices(deps, from, to)).map((r) => (
+    r.onayDurumu === UNSIGNED ? { ...r, imzaAdresi: signPageUrl(cfg.publicUrl, r.ettn, rowDate(r.belgeTarihi)) } : r
+  ))));
 
   server.registerTool('gib_invoice_details', {
     description: 'Kesilen (imzalı ya da taslak) bir faturanın satırlarını, KDV ve toplamlarını okur. Önce imzalı XML, olmazsa portal formu, o da olmazsa portal görünümünün metni döner.',

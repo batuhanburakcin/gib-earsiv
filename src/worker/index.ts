@@ -2,10 +2,13 @@ import OAuthProvider, { AuthorizationError, CimdFetchError, type ConsentDescript
 import { createMcpHandler } from 'agents/mcp/server';
 import { depsFor } from './deps';
 import type { Env } from './env';
-import { MIN_PASSPHRASE, checkPassphrase, verifyPdfLink } from './link';
+import { MIN_PASSPHRASE, signPdfLink, verifyPdfLink } from './link';
 import { invoicePdf } from './service';
+import { signDesk } from './signObject';
+import { isSignPath, signPage } from './signPage';
 import { buildServer } from './tools';
 
+const clientIp = (req: Request) => req.headers.get('CF-Connecting-IP') ?? 'bilinmiyor';
 const escape = (v: string) => v.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
 const html = (body: string, status = 200, headers = new Headers()) => {
   headers.set('Content-Type', 'text/html; charset=utf-8');
@@ -45,13 +48,17 @@ async function authorize(req: Request, env: Env): Promise<Response> {
       const denied = await oauth.denyConsent(req, handle);
       return new Response(null, { status: 302, headers: denied.headers });
     }
-    const check = checkPassphrase(String(form.get('passphrase') ?? ''), env.OWNER_PASSPHRASE);
+    // same passphrase as the signing page, so wrong guesses here and there count together
+    const check = await signDesk(env).tryPassphrase(clientIp(req), String(form.get('passphrase') ?? ''));
     if (check === 'not_set' || check === 'too_short') {
       // a setup problem on the owner's side; nobody can sign in until it is fixed
       const why = check === 'not_set'
         ? 'Cloudflare\'de <code>OWNER_PASSPHRASE</code> tanımlı değil.'
         : `Cloudflare'deki <code>OWNER_PASSPHRASE</code> en az ${MIN_PASSPHRASE} karakter olmalı.`;
       return html(`<h1>Kurulum eksik</h1><p>${why} Worker &gt; Settings &gt; Variables and Secrets altında Secret olarak girin, sonra bağlantıyı Claude'dan yeniden başlatın.</p>`, 500);
+    }
+    if (check === 'locked') {
+      return html('<h1>Çok fazla yanlış deneme</h1><p>Biraz bekleyip bağlantıyı Claude\'dan yeniden başlatın.</p>', 429);
     }
     if (check === 'wrong') {
       await new Promise((r) => setTimeout(r, 1500)); // slows guessing
@@ -93,6 +100,15 @@ const site = {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
     if (url.pathname === '/authorize') return authorize(req, env);
+    if (isSignPath(url.pathname)) {
+      return signPage(req, {
+        desk: signDesk(env),
+        ip: clientIp(req),
+        pdfLink: (ettn, date) => (env.LINK_SECRET
+          ? signPdfLink(env.PUBLIC_URL, env.LINK_SECRET, ettn, date, Math.floor(Date.now() / 1000) + 3 * 24 * 3600)
+          : Promise.resolve(undefined)),
+      });
+    }
     if (url.pathname.startsWith('/pdf/') && req.method === 'GET') {
       try {
         return await pdf(req, env);
@@ -114,6 +130,8 @@ const mcp = {
     return handler(req, env, ctx);
   },
 };
+
+export { SignObject } from './signObject';
 
 let provider: OAuthProvider<Env> | undefined;
 

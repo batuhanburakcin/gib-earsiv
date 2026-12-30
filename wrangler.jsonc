@@ -14,6 +14,9 @@
   },
   // Wrangler creates the namespace on first deploy and keeps its id
   "kv_namespaces": [{ "binding": "OAUTH_KV" }],
+  // the signing page's state; SQLite-backed objects are included in the free plan
+  "durable_objects": { "bindings": [{ "name": "SIGN_DESK", "class_name": "SignObject" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SignObject"] }],
   "browser": { "binding": "BROWSER" },
   "observability": { "enabled": true }
 }
