@@ -44,7 +44,8 @@ export interface Deps {
 
 export class ServiceError extends Error {}
 
-const SIGNED = 'Onaylandı';
+export const SIGNED = 'Onaylandı';
+export const UNSIGNED = 'Onaylanmadı';
 
 /** HH:mm:ss and YYYY-MM-DD in Istanbul, wherever the Worker runs. */
 export function istanbulNow(d: Date): { date: string; time: string } {
@@ -132,7 +133,8 @@ export class Session {
         return;
       } catch (e) {
         // another call (or a session that did not log out) still holds the user; it frees up shortly
-        if (!(e instanceof GibBusyError) || i >= LOGIN_TRIES) throw e;
+        if (!(e instanceof GibBusyError)) throw e;
+        if (i >= LOGIN_TRIES) throw new GibBusyError(`${e.message} (imza sayfasında yarım kalan bir imza ya da açık bir portal oturumu olabilir; birkaç dakika sonra tekrar deneyin)`);
         await sessionSleep(2000 * i);
       }
     }
@@ -248,7 +250,7 @@ async function findRow(c: GibClient, ettn: string, date: string): Promise<GibLis
 
 function requireSigned(row: GibListRow): void {
   if (row.onayDurumu !== SIGNED) {
-    throw new ServiceError(`${row.belgeNumarasi} henüz imzalı değil (durum: ${row.onayDurumu}). Önce GİB portalında SMS ile imzalayın.`);
+    throw new ServiceError(`${row.belgeNumarasi} henüz imzalı değil (durum: ${row.onayDurumu}). Önce imza sayfasında ya da GİB portalında SMS ile imzalayın.`);
   }
 }
 

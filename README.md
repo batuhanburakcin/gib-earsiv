@@ -18,13 +18,13 @@ npm test
 
 ## Claude bağlayıcısı (fatura.fermionenerji.com)
 
-Claude, Odoo'daki onaylı müşteri faturasını okur ve bu bağlayıcıyla GİB'de **imzasız taslak** oluşturur. İmza (SMS) her zaman sizde kalır: taslağı portalda imzalarsınız. İmzalı faturanın PDF'ini de bağlayıcı hazırlar.
+Claude, Odoo'daki onaylı müşteri faturasını okur ve bu bağlayıcıyla GİB'de **imzasız taslak** oluşturur. İmza (SMS) her zaman sizde kalır: taslağı kendi imza sayfanızda (`/imza`) ya da portalda siz imzalarsınız. İmzalı faturanın PDF'ini de bağlayıcı hazırlar.
 
 | Araç | Ne yapar |
 | --- | --- |
 | `gib_preview_invoice` | Tutarları hesaplar (satır ve fatura geneli iskonto, KDV, tevkifat, KDV %0 istisna, ödenecek). GİB'e bağlanmaz. |
-| `gib_create_draft` | Portalda imzasız taslak oluşturur, ETTN ve belge numarasını döner. Aynı fatura için tekrar denemez. Yalnız TL. |
-| `gib_list_invoices` | Kesilen faturaları ve taslakları listeler (en fazla 100 gün, 7'şer günlük parçalarla). |
+| `gib_create_draft` | Portalda imzasız taslak oluşturur; ETTN'yi, belge numarasını ve imza sayfasının adresini döner. Aynı fatura için tekrar denemez. Yalnız TL. |
+| `gib_list_invoices` | Kesilen faturaları ve taslakları listeler (en fazla 100 gün, 7'şer günlük parçalarla). İmzasızlarda imza sayfasının adresi de gelir. |
 | `gib_invoice_details` | Kesilen bir faturanın satırlarını, KDV ve toplamlarını okur (XML, yoksa portal formu, yoksa görünüm metni). |
 | `gib_list_received_invoices` | Size kesilen e-Arşiv faturalarını listeler: portaldan ve entegratörden gelenler (en fazla 100 gün). |
 | `gib_received_invoice_details` | Size kesilen bir faturanın satıcısını, satırlarını ve toplamlarını okur. |
@@ -36,6 +36,19 @@ Claude, Odoo'daki onaylı müşteri faturasını okur ve bu bağlayıcıyla GİB
 
 İskonto: Odoo satırındaki "İndirim %" `discountPercent` olarak gelir; tutar olarak iskonto için `discountAmount`. Tevkifat: Odoo vergisindeki oran (ör. `WH 20% (9/10)` → `9/10`) ve GİB kodu (ör. `613`) birlikte verilir; kod oranla uyuşmazsa fatura reddedilir.
 
+### İmza sayfası (fatura.fermionenerji.com/imza)
+
+Portala girmeden, telefondan imza:
+
+1. Claude'un verdiği bağlantıyı açın, `OWNER_PASSPHRASE` parolasını girin (telefona kaydederseniz Face ID doldurur).
+2. Taslağı ve tutarını görün, **SMS gönder**'e basın.
+3. Gelen kodu yazıp **Faturayı imzala**'ya basın. PDF bağlantısı sonuç sayfasındadır.
+
+- SMS'i isteyen, kodu alan ya da imzalayan bir Claude aracı yoktur; bu adımlar yalnız sayfadadır.
+- SMS ve kod aynı GİB oturumunda gider. GİB tek oturuma izin verdiği için oturum imzadan, vazgeçmeden ya da 5 dakikadan sonra kapatılır; o arada Claude'un GİB araçları bekler.
+- İmza körlemesine tekrar denenmez: cevap gelmezse faturanın durumu okunur ve olduğu gibi gösterilir. Kod yalnız GİB oturumu düştüğü için reddedildiyse ve taslak hâlâ imzasızsa bir kez daha gönderilir.
+- Durum bir Durable Object'te (`SIGN_DESK`, ücretsiz planda var) tutulur; ilk `wrangler deploy` kendisi kurar.
+
 ### Kurulum (bir kez)
 
 1. **Kodu bağlayın.** İki yoldan biri:
@@ -46,7 +59,7 @@ Claude, Odoo'daki onaylı müşteri faturasını okur ve bu bağlayıcıyla GİB
 
 2. **Gizli değerleri girin.** Cloudflare panelinde Worker > Settings > Variables and Secrets > Add, tür "Secret":
    - `GIB_USERID`, `GIB_PASSWORD` — e-Arşiv portal kullanıcı kodu ve şifresi
-   - `OWNER_PASSPHRASE` — Claude'u bağlarken gireceğiniz parola (en az 8 karakter; baştaki ve sondaki boşluklar yok sayılır)
+   - `OWNER_PASSPHRASE` — Claude'u bağlarken ve imza sayfasında gireceğiniz parola (en az 8 karakter; baştaki ve sondaki boşluklar yok sayılır)
    - `LINK_SECRET` — PDF bağlantılarını imzalamak için rastgele en az 32 karakter
 
    (Terminalden: `npx wrangler secret put GIB_USERID` vb.) Bu değerler depoya hiç yazılmaz.
@@ -62,6 +75,8 @@ GİB faturanın HTML görünümünü verir; Worker bunu Cloudflare Browser Rende
 ### Güvenlik
 
 - Bağlayıcıya yalnız `OWNER_PASSPHRASE` parolasını bilen bağlanabilir (OAuth, PKCE).
+- İmza sayfası aynı parolayı ister; oturum 30 dakika sürer. 15 dakikada 5 yanlış denemeden sonra o adres kilitlenir (bağlayıcı girişiyle ortak sayılır).
+- SMS kodu kaydedilmez ve günlüğe yazılmaz.
 - GİB şifresi yalnız Cloudflare'de gizli değer olarak durur; Claude görmez.
 - PDF bağlantısı 3 gün geçerli ve imzalıdır; bağlantıyı alan herkes o faturayı görebilir.
 - Taslak oluşturma çağrısı hiçbir zaman tekrar denenmez; yeni taslak listeden bulunur.

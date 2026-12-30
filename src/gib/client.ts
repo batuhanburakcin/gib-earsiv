@@ -6,6 +6,10 @@ export class GibError extends Error {}
 export class GibSessionError extends GibError {}
 /** The portal refuses a second login while another session for the same user is open. */
 export class GibBusyError extends GibError {}
+/** The portal answered a signing attempt with a refusal (wrong or expired SMS code): nothing was signed. */
+export class GibCodeError extends GibError {}
+/** An open portal session, so a later request can carry on in it. Secret: never log or return it. */
+export interface GibSessionState { token: string; cookies: Array<[string, string]> }
 
 export interface GibListRow {
   ettn: string;
@@ -73,6 +77,15 @@ export class GibClient {
       throw new GibError(`GİB girişi başarısız: ${msg}`);
     }
     this.token = String(body.token);
+  }
+
+  sessionState(): GibSessionState {
+    return { token: this.requireToken(), cookies: [...this.cookies] };
+  }
+
+  resume(s: GibSessionState): void {
+    this.token = s.token;
+    this.cookies = new Map(s.cookies);
   }
 
   async logout(): Promise<void> {
@@ -229,7 +242,8 @@ export class GibClient {
 
   async verifySmsCode(code: string, oid: string, rows: GibListRow[]): Promise<void> {
     const d = (await this.write('0lhozfib5410mp', 'RG_SMSONAY', { SIFRE: code, OID: oid, OPR: 1, DATA: rows }))?.data;
-    if (String(d?.sonuc) !== '1') throw new GibError(`İmza başarısız: ${d?.msg ?? JSON.stringify(d ?? '')}`);
+    if (d?.sonuc === undefined || d.sonuc === null || d.sonuc === '') throw new GibError('İmza sonucu GİB cevabından anlaşılamadı');
+    if (String(d.sonuc) !== '1') throw new GibCodeError(`İmza başarısız: ${d.msg || 'GİB kodu kabul etmedi'}`);
   }
 
   private async list(cmd: string, pageName: string, jp: object): Promise<GibListRow[]> {
